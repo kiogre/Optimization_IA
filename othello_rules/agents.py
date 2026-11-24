@@ -8,7 +8,7 @@ from pygame import MOUSEBUTTONDOWN
 
 from .bitboard_utils import get_moves_index, possible_moves, get_player_board
 
-SCREEN_WIDTH = SCREEN_HEIGHT = 800
+SCREEN_WIDTH = SCREEN_HEIGHT = 600
 CELL_SIZE = SCREEN_HEIGHT // 8
 
 class Player(ABC):

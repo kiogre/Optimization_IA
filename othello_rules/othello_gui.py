@@ -1,5 +1,6 @@
 from os import environ
 import sys
+import time
 
 from .othello import Othello
 environ['PYGAME_HIDE_SUPPORT_PROMPT'] = '1'
@@ -10,7 +11,7 @@ GREEN = (0, 255, 0)
 DARK_GREEN = (0, 144, 103)
 RED = (255, 0, 0)
 
-SCREEN_WIDTH = SCREEN_HEIGHT = 800
+SCREEN_WIDTH = SCREEN_HEIGHT = 600
 CELL_SIZE = SCREEN_HEIGHT // 8
 CELL_SCALLING = 0.8
 
@@ -58,8 +59,8 @@ class OthelloGui:
         self.font = pygame.font.SysFont(None, 40)
         
         # Load and scale images
-        raw_black_piece_img = pygame.image.load("/home/koro/Scrivania/Optimization_IA/othello_rules/black_piece.png")
-        raw_white_piece_img = pygame.image.load("/home/koro/Scrivania/Optimization_IA/othello_rules/white_piece.png")
+        raw_black_piece_img = pygame.image.load("black_piece.png")
+        raw_white_piece_img = pygame.image.load("white_piece.png")
         
         self.black_piece_img = pygame.transform.smoothscale(raw_black_piece_img, (CELL_SIZE*CELL_SCALLING, CELL_SIZE*CELL_SCALLING))
         self.white_piece_img = pygame.transform.smoothscale(raw_white_piece_img, (CELL_SIZE*CELL_SCALLING, CELL_SIZE*CELL_SCALLING))
@@ -188,6 +189,8 @@ class OthelloGui:
                     running = False
             
             if not game_over:
+                if not isinstance(self.game.current_player, HumanPlayer):
+                    time.sleep(1)
                 current_player_valid_moves = self.game.current_player_moves
                 if current_player_valid_moves.shape[0] == 0:
                     self.game.switch_player()
@@ -201,12 +204,13 @@ class OthelloGui:
                 if move in current_player_valid_moves:
                     self.last_move = move
                     self.game.make_move(move)
+
             else:
                 for event in events:
                     if event.type == pygame.MOUSEBUTTONDOWN: 
                         game_over = False
                         running = False
-                        
+      
             self.draw_board()
             if game_over: 
                 self.display_winner()
