@@ -1,4 +1,15 @@
 """
+GP-evolved cellular automaton for Othello using Nash equilibrium.
+
+G just sees the neighbour and encodes a message to send. 
+F decide the rule of the update by using the message and the characteristic of a square
+R evaluates.
+
+For now I'm using the Moore neighbourhood, but it can be expanded toa more queen like approach
+
+list di 3 GP trees: [G, F, R].
+"""
+"""
 GP-evolved cellular automaton for Othello.
 
 G just sees the neighbour and encodes a message to send. 
@@ -7,7 +18,7 @@ R evaluates.
 
 For now I'm using the Moore neighbourhood, but it can be expanded toa more queen like approach
 
-list di 2K+1 alberi GP: [G_0..G_{K-1}, F_0..F_{K-1}, R].
+lista di 3 alberi GP: [G, F, R] (un solo canale di messaggio).
 """
 
 import argparse
@@ -40,7 +51,6 @@ from matrix_payoff import (
 
 # Configuration
 
-K = 1                    # canali continui evoluti
 MAX_HEIGHT = 6           # altezza massima di ogni albero
 USE_MOBILITY = False     # True: aggiunge lg_own / lg_opp (mobilita' precalcolata)
 CFG = {"T": 3, "radius": 1}
@@ -127,12 +137,9 @@ def rand_const():
     return random.uniform(-1.0, 1.0)
 
 
-G_ARGS = (
-    [f"{n}_j" for n in X_NAMES] + [f"h{c}_j" for c in range(K)]
-    + ["dy", "dx"]
-)
-F_ARGS = list(X_NAMES) + [f"h{c}" for c in range(K)] + [f"a{c}" for c in range(K)]
-R_ARGS = [f"h{c}" for c in range(K)]
+G_ARGS = [f"{n}_j" for n in X_NAMES] + ["h0_j", "dy", "dx"]
+F_ARGS = list(X_NAMES) + ["h0", "a0"]
+R_ARGS = ["h0"]
 
 
 def make_pset(name, arg_names):
@@ -151,9 +158,9 @@ def make_pset(name, arg_names):
 PSET_G = make_pset("G", G_ARGS)
 PSET_F = make_pset("F", F_ARGS)
 PSET_R = make_pset("R", R_ARGS)
-PSETS = [PSET_G] * K + [PSET_F] * K + [PSET_R]
-ARGS_BY_TREE = [G_ARGS] * K + [F_ARGS] * K + [R_ARGS]
-ROLES = [f"G{c}" for c in range(K)] + [f"F{c}" for c in range(K)] + ["R"]
+PSETS = [PSET_G, PSET_F, PSET_R]
+ARGS_BY_TREE = [G_ARGS, F_ARGS, R_ARGS]
+ROLES = ["G", "F", "R"]
 
 
 creator.create("CAFitnessMax", base.Fitness, weights=(1.0,))
@@ -186,33 +193,29 @@ def ca_values(funcs, X, T, radius, ablate_neighbors=False):
         XN = gather(X, radius, offs)                    # (M,8,8,O,D)
         xj = [XN[..., c] for c in range(D)]             # (M,8,8,O)
 
-    H = np.zeros((M, 8, 8, K))
+    H = np.zeros((M, 8, 8, 1))
     for _ in range(T):
         if ablate_neighbors:
-            hj = [H[..., c, None] for c in range(K)]
+            hj = [H[..., 0, None]]
         else:
-            HN = gather(H, radius, offs)                # (M,8,8,O,K)
-            hj = [HN[..., c] for c in range(K)]
+            HN = gather(H, radius, offs)                # (M,8,8,O,1)
+            hj = [HN[..., 0]]
         args_g = xj + hj + [dy, dx]
 
-        A = []
-        for c in range(K):
-            g = np.tanh(_ev(Gf[c], args_g, (M, 8, 8, O))) * mask
-            A.append(g.sum(axis=3))                     # (M,8,8)
+        g = np.tanh(_ev(Gf[0], args_g, (M, 8, 8, O))) * mask
+        A = g.sum(axis=3)                               # (M,8,8)
 
-        args_f = xc + [H[..., c] for c in range(K)] + A
-        H = np.stack(
-            [np.tanh(_ev(Ff[c], args_f, (M, 8, 8))) for c in range(K)], axis=-1
-        )
+        args_f = xc + [H[..., 0]] + [A]
+        H = np.tanh(_ev(Ff[0], args_f, (M, 8, 8)))[..., None]
 
-    args_r = [H[..., c] for c in range(K)]
+    args_r = [H[..., 0]]
     r = np.clip(_ev(Rf, args_r, (M, 8, 8)), -1e3, 1e3)
     return r.sum(axis=(1, 2))
 
 
 def compile_individual(ind):
     comp = [gp.compile(t, ps) for t, ps in zip(ind, PSETS)]
-    return comp[:K], comp[K:2 * K], comp[2 * K]
+    return [comp[0]], [comp[1]], comp[2]
 
 
 # Agent and games against random
@@ -319,15 +322,14 @@ def uses_neighbour_state(ind):
     return any(
         isinstance(n, gp.Terminal) and isinstance(n.value, str)
         and n.value.endswith("_j")
-        for t in ind[:K] for n in t
+        for n in ind[0]
     )
 
 
 def uses_message(ind):
-    names = {f"a{c}" for c in range(K)}
     return any(
-        isinstance(n, gp.Terminal) and n.value in names
-        for t in ind[K:2 * K] for n in t
+        isinstance(n, gp.Terminal) and n.value == "a"
+        for n in ind[1]
     )
 
 
@@ -420,7 +422,7 @@ def diagnose(ind, n=200, seed=0):
 # Save/load
 
 def save_individual(ind, path):
-    meta = {"K": K, "use_mobility": USE_MOBILITY, "T": CFG["T"],
+    meta = {"use_mobility": USE_MOBILITY, "T": CFG["T"],
             "radius": CFG["radius"]}
     with open(path, "wb") as f:
         pickle.dump({"individual": ind, "meta": meta}, f)
@@ -430,10 +432,10 @@ def load_individual(path):
     with open(path, "rb") as f:
         obj = pickle.load(f)
     meta = obj["meta"]
-    if meta["K"] != K or meta["use_mobility"] != USE_MOBILITY:
+    if meta["use_mobility"] != USE_MOBILITY:
         raise SystemExit(
-            f"Il pickle e' stato salvato con K={meta['K']}, USE_MOBILITY="
-            f"{meta['use_mobility']}: imposta le stesse costanti in cima al file."
+            f"Il pickle e' stato salvato con USE_MOBILITY={meta['use_mobility']}: "
+            "imposta la stessa configurazione in cima al file."
         )
     CFG["T"], CFG["radius"] = meta["T"], meta["radius"]
     return obj["individual"]

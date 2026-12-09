@@ -3,14 +3,14 @@ GP-evolved cellular automaton for Othello.
 
 Per ogni afterstate (board dopo una mossa candidata):
   - stato fisso per cella x_i (own, opp, empty, flag posizione, mobilita')
-  - canali continui h_i in R^K, inizializzati a 0
+  - un canale continuo h_i, inizializzato a 0
   - per t = 1..T:
-        a_i^c = sum_{j in Moore_r(i)} tanh( G_c(x_i, h_i, x_j, h_j, dy, dx) )
-        h_i^c = tanh( F_c(x_i, h_i, a_i) )
+        a_i = sum_{j in Moore_r(i)} tanh( G(x_i, h_i, x_j, h_j, dy, dx) )
+        h_i = tanh( F(x_i, h_i, a_i) )
   - valore V = sum_i R(x_i, h_i^T)
 La mossa scelta e' l'argmax di V sugli afterstate.
 
-Individuo = lista di 2K+1 alberi GP: [G_0..G_{K-1}, F_0..F_{K-1}, R].
+Individuo = lista di 3 alberi GP: [G, F, R].
 I vicini mancanti ai bordi sono mascherati (contributo esattamente 0).
 """
 
@@ -34,12 +34,8 @@ from othello_rules.bitboard_utils import (
 )
 from othello_rules.othello_gui import OthelloGui
 
+# configurations
 
-# ----------------------------------------------------------------------------
-# Configurazione
-# ----------------------------------------------------------------------------
-
-K = 2            # numero di canali continui evoluti (cambia qui)
 MAX_HEIGHT = 6   # altezza massima di ogni albero
 CFG = {"T": 3, "radius": 1}   # sovrascritti da riga di comando
 
@@ -63,10 +59,7 @@ def _static_flags():
 
 STATIC = _static_flags()
 
-
-# ----------------------------------------------------------------------------
-# Stato per cella
-# ----------------------------------------------------------------------------
+# state of a cell
 
 def bits(bb):
     """Bitboard -> array 8x8 di 0/1 (bit i = cella i, riga = i // 8)."""
@@ -90,9 +83,7 @@ def build_state(board, pid, moves):
     return X
 
 
-# ----------------------------------------------------------------------------
-# Vicinato di Moore (raggio r), con maschera per i bordi
-# ----------------------------------------------------------------------------
+# Neighbourhood
 
 @functools.lru_cache(maxsize=None)
 def neighbourhood(r):
@@ -117,9 +108,7 @@ def gather(A, r, offs):
     )
 
 
-# ----------------------------------------------------------------------------
-# Primitive GP
-# ----------------------------------------------------------------------------
+# GP primitives
 
 def protected_division(a, b):
     a = np.asarray(a, dtype=float)
@@ -133,12 +122,12 @@ def rand_const():
 
 
 G_ARGS = (
-    [f"{n}_i" for n in X_NAMES] + [f"h{c}_i" for c in range(K)]
-    + [f"{n}_j" for n in X_NAMES] + [f"h{c}_j" for c in range(K)]
+    [f"{n}_i" for n in X_NAMES] + ["h0_i"]
+    + [f"{n}_j" for n in X_NAMES] + ["h0_j"]
     + ["dy", "dx"]
 )
-F_ARGS = list(X_NAMES) + [f"h{c}" for c in range(K)] + [f"a{c}" for c in range(K)]
-R_ARGS = list(X_NAMES) + [f"h{c}" for c in range(K)]
+F_ARGS = list(X_NAMES) + ["h0", "a0"]
+R_ARGS = list(X_NAMES) + ["h0"]
 
 
 def make_pset(name, arg_names):
@@ -157,18 +146,15 @@ def make_pset(name, arg_names):
 PSET_G = make_pset("G", G_ARGS)
 PSET_F = make_pset("F", F_ARGS)
 PSET_R = make_pset("R", R_ARGS)
-PSETS = [PSET_G] * K + [PSET_F] * K + [PSET_R]
-ROLES = [f"G{c}" for c in range(K)] + [f"F{c}" for c in range(K)] + ["R"]
+PSETS = [PSET_G, PSET_F, PSET_R]
+ROLES = ["G", "F", "R"]
 
 if not hasattr(creator, "FitnessMax"):
     creator.create("FitnessMax", base.Fitness, weights=(1.0,))
 if not hasattr(creator, "Individual"):
     creator.create("Individual", list, fitness=creator.FitnessMax)
 
-
-# ----------------------------------------------------------------------------
-# Esecuzione del CA
-# ----------------------------------------------------------------------------
+# CA execution
 
 def _ev(func, args, shape):
     with np.errstate(all="ignore"):
@@ -189,36 +175,30 @@ def ca_values(funcs, X, T, radius):
     xj = [XN[..., c] for c in range(D)]                # (M,8,8,O)
     xc = [X[..., c] for c in range(D)]                 # (M,8,8)
 
-    H = np.zeros((M, 8, 8, K))
+    H = np.zeros((M, 8, 8, 1))
     for _ in range(T):
-        HN = gather(H, radius, offs)                   # (M,8,8,O,K)
-        hi = [H[..., c, None] for c in range(K)]
-        hj = [HN[..., c] for c in range(K)]
+        HN = gather(H, radius, offs)                   # (M,8,8,O,1)
+        hi = [H[..., 0, None]]
+        hj = [HN[..., 0]]
         args_g = xi + hi + xj + hj + [dy, dx]
 
-        A = []
-        for c in range(K):
-            g = np.tanh(_ev(Gf[c], args_g, (M, 8, 8, O))) * mask
-            A.append(g.sum(axis=3))                    # (M,8,8)
+        g = np.tanh(_ev(Gf[0], args_g, (M, 8, 8, O))) * mask
+        A = [g.sum(axis=3)]                             # (M,8,8)
 
-        args_f = xc + [H[..., c] for c in range(K)] + A
-        H = np.stack(
-            [np.tanh(_ev(Ff[c], args_f, (M, 8, 8))) for c in range(K)], axis=-1
-        )
+        args_f = xc + [H[..., 0]] + A
+        H = np.tanh(_ev(Ff[0], args_f, (M, 8, 8)))[..., None]
 
-    args_r = xc + [H[..., c] for c in range(K)]
+    args_r = xc + [H[..., 0]]
     r = np.clip(_ev(Rf, args_r, (M, 8, 8)), -1e3, 1e3)
     return r.sum(axis=(1, 2))
 
 
 def compile_individual(ind):
     comp = [gp.compile(t, ps) for t, ps in zip(ind, PSETS)]
-    return comp[:K], comp[K:2 * K], comp[2 * K]
+    return [comp[0]], [comp[1]], comp[2]
 
 
-# ----------------------------------------------------------------------------
-# Agente e partite
-# ----------------------------------------------------------------------------
+# Agent
 
 class CAAgent(Agent):
 
@@ -275,10 +255,7 @@ def win_rate(ind, seeds):
 def evaluate(ind, seeds):
     return (win_rate(ind, seeds),)
 
-
-# ----------------------------------------------------------------------------
-# Operatori genetici (multi-albero)
-# ----------------------------------------------------------------------------
+# GP setup
 
 toolbox = base.Toolbox()
 toolbox.register("expr_mut", gp.genFull, min_=0, max_=2)
@@ -324,9 +301,7 @@ def describe(ind):
     return "\n".join(f"  {role}: {tree}" for role, tree in zip(ROLES, ind))
 
 
-# ----------------------------------------------------------------------------
-# Evoluzione
-# ----------------------------------------------------------------------------
+# evolution
 
 def main():
     parser = argparse.ArgumentParser()
