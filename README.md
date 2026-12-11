@@ -52,10 +52,24 @@ Othello evolver
 
 For each file of training there is a flag that let you play against a bot trained with that approach (ex. `python3 ca_Nash_gp.py --gui best_individual_CA_Nashp_GP.pkl`).
 
+### Example of how to use the code
+
+For obtaining a programm through GP for the CA implementation using coevolution:
+
+`python3 ca_Nash_gp.py --pop 40 --ngen 30 --workers 4 --out best_individual_CA_Nash_GP_seed=42.pkl --features none`
+
+For simulate the play between 2 bots obtained by Nash coevolution:
+
+`python3 simulator_ca.py --p1 best_individual_CA_Nash_GP.pkl --p2 best_individual_CA_Nash_GP.pkl`
+
+For playing with the bot and at the same time see what is happening:
+
+`python3 ca_analyzer.py --pkl best_individual_CA_Nash_GP.pkl`
+
 ## Some considerations
 
 The model trained with coevolution with $R=1$ and $T=3$ has been tested against himself with a different $T$ (higher and lower) to see if the bot has learnt a rule that could be improved or was limitating "its true potential". Every test was done using `simulator_ca.py`playing against a version obtained by the training and the same version with different $T$, but to decide if it should be about the first bot or the second it was made playing a game and I was varying either the loser and the winner. When I changed the "loser" one every time he lost, insted the "winner" one was able to win with $T$ from 3 up to 6.
 
-Then it has been tested if upgrading the number of updates in the training to 7 could perform better, but the answer is negative.
+Then it has been tested if upgrading the number of updates in the training to 7 could perform better, but the answer is negative, the other implementation (with $R=1$ and $T=3$) is stronger.
 
 Same reasonining with the radius, tested with a radius of 7 but the performance dropped here too.
