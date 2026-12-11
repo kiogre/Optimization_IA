@@ -1,23 +1,18 @@
 """
 GP-evolved cellular automaton for Othello.
 
-Per ogni afterstate (board dopo una mossa candidata):
-  - stato fisso per cella x_i (own, opp, empty, flag posizione, mobilita')
-  - un canale continuo h_i, inizializzato a 0
-  - per t = 1..T:
-        a_i = sum_{j in Moore_r(i)} tanh( G(x_i, h_i, x_j, h_j, dy, dx) )
-        h_i = tanh( F(x_i, h_i, a_i) )
-  - valore V = sum_i R(x_i, h_i^T)
-La mossa scelta e' l'argmax di V sugli afterstate.
+G just sees the neighbour and encodes a message to send. 
+F decide the rule of the update by using the message and the characteristic of a square
+R evaluates.
 
-Individuo = lista di 3 alberi GP: [G, F, R].
-I vicini mancanti ai bordi sono mascherati (contributo esattamente 0).
+For now I'm using the Moore neighbourhood, but it can be expanded toa more queen like approach
+
+list of 3 GP trees: [G, F, R].
 """
 
 import argparse
 import functools
 import multiprocessing
-import operator
 import pickle
 import random
 
@@ -36,8 +31,8 @@ from othello_rules.othello_gui import OthelloGui
 
 # configurations
 
-MAX_HEIGHT = 6   # altezza massima di ogni albero
-CFG = {"T": 3, "radius": 1}   # sovrascritti da riga di comando
+MAX_HEIGHT = 6   # max height of GP trees
+CFG = {"T": 3, "radius": 1}   # default CA settings
 
 FULL = np.uint64(0xFFFFFFFFFFFFFFFF)
 SHIFTS = np.arange(64, dtype=np.uint64)
@@ -62,12 +57,12 @@ STATIC = _static_flags()
 # state of a cell
 
 def bits(bb):
-    """Bitboard -> array 8x8 di 0/1 (bit i = cella i, riga = i // 8)."""
+    """Bitboard -> 8x8 array of 0/1 (bit i = cell i, row = i // 8)."""
     return ((np.uint64(bb) >> SHIFTS) & ONE).astype(np.float64).reshape(8, 8)
 
 
 def build_state(board, pid, moves):
-    """Tensore (M, 8, 8, D): una riga per ogni afterstate."""
+    """Tensore (M, 8, 8, D): a row for each afterstate."""
     M = len(moves)
     X = np.zeros((M, 8, 8, D))
     X[..., 3:7] = STATIC
@@ -87,8 +82,11 @@ def build_state(board, pid, moves):
 
 @functools.lru_cache(maxsize=None)
 def neighbourhood(r):
-    # Linee lunghe: 8 direzioni, celle a distanza 1..r lungo ciascuna.
-    # r=1 coincide con Moore; in generale O = 8*r vicini.
+    '''
+    Return the neighbourhood structure for a given radius along the 8 directions.
+    If we have that the radius is 1, we obtain the Moore neighbouhood. It is decideded
+    to use the Moore neighbourhood because it follows the rules of the game, where a piece can be placed in any direction.
+    '''
     dirs = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
     offs = [(k * ddy, k * ddx) for ddy, ddx in dirs for k in range(1, r + 1)]
     padded = np.pad(np.ones((8, 8)), r)
@@ -101,7 +99,6 @@ def neighbourhood(r):
 
 
 def gather(A, r, offs):
-    """A: (M, 8, 8, c) -> (M, 8, 8, O, c) con i vicini di ogni cella."""
     P = np.pad(A, ((0, 0), (r, r), (r, r), (0, 0)))
     return np.stack(
         [P[:, r + dy:r + dy + 8, r + dx:r + dx + 8] for dy, dx in offs], axis=3
@@ -164,7 +161,6 @@ def _ev(func, args, shape):
 
 
 def ca_values(funcs, X, T, radius):
-    """funcs = (G_list, F_list, R). Restituisce V di forma (M,)."""
     Gf, Ff, Rf = funcs
     M = X.shape[0]
     offs, mask, dy, dx = neighbourhood(radius)
@@ -223,7 +219,7 @@ class CAAgent(Agent):
 
 
 def play(funcs, agent_id, seed):
-    """Una partita contro random; seed -> RandomAgent riproducibile (CRN)."""
+    """A game against random; seed -> RandomAgent reproducible (CRN)."""
     py_state, np_state = random.getstate(), np.random.get_state()
     try:
         random.seed(seed + agent_id)
@@ -284,7 +280,6 @@ def mate(ind1, ind2):
 
 
 def mutate(ind):
-    """Mutazione uniforme di un albero scelto a caso."""
     i = random.randrange(len(ind))
     t = toolbox.clone(ind[i])
     (t,) = gp.mutUniform(t, expr=toolbox.expr_mut, pset=PSETS[i])

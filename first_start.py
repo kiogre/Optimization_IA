@@ -1,7 +1,6 @@
 """
 First implementation of the code, just a basic GP agent against a random agent.
-Are used the most of the already existing functions and classes.
-Have to check if there are some improvements
+Uses the global features of the board instead of anayzing each cell.
 """
 
 import argparse
@@ -209,7 +208,16 @@ def main():
     parser.add_argument("--cxpb", type=float, default=0.85)
     parser.add_argument("--mutpb", type=float, default=0.15)
     parser.add_argument("--elite", type=int, default=2)
+    parser.add_argument("--gui", type=str, default="best_individual_normal_GP.pkl", help="Load this pkl and play against the human.")
     args = parser.parse_args()
+
+    if args.gui:
+        with open(args.gui, "rb") as f:
+            best = pickle.load(f)
+        agent = GPAgent(toolbox.compile(expr=best))
+        gui = OthelloGui(agent, HumanPlayer())
+        gui.run()
+        return
 
     random.seed(args.seed)
     master_rng = np.random.default_rng(args.seed)
@@ -281,18 +289,5 @@ def main():
     with open("best_individual_normal_GP.pkl", "wb") as f:
         pickle.dump(best, f)
 
-    gui = OthelloGui(player1=GPAgent(toolbox.compile(expr=best)), player2=HumanPlayer())
-    gui.run_game()
-
 if __name__ == "__main__":
-    # main()
-    pickle_file = "best_individual_normal_GP.pkl"
-    with open(pickle_file, "rb") as f:
-        best = pickle.load(f)
-
-    pickle_file = "best_individual_Nash_GP.pkl"
-    with open(pickle_file, "rb") as f:
-        best_2 = pickle.load(f)
-
-    gui = OthelloGui(player1=GPAgent(toolbox.compile(expr=best)), player2=GPAgent(toolbox.compile(expr=best_2)))
-    gui.run_game()
+    main()

@@ -7,18 +7,7 @@ R evaluates.
 
 For now I'm using the Moore neighbourhood, but it can be expanded toa more queen like approach
 
-list di 3 GP trees: [G, F, R].
-"""
-"""
-GP-evolved cellular automaton for Othello.
-
-G just sees the neighbour and encodes a message to send. 
-F decide the rule of the update by using the message and the characteristic of a square
-R evaluates.
-
-For now I'm using the Moore neighbourhood, but it can be expanded toa more queen like approach
-
-lista di 3 alberi GP: [G, F, R] (un solo canale di messaggio).
+list of 3 GP trees: [G, F, R].
 """
 
 import argparse

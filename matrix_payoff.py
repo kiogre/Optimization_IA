@@ -6,7 +6,6 @@ At the moment, this approach beahaves worse than simple GP, maybe there aren't e
 import numpy as np
 import argparse
 import random
-import multiprocessing
 import scipy
 import pickle
 
@@ -26,8 +25,8 @@ def legal_moves(board, pid):
 
 
 def enumerate_openings(depth=4):
-    """Tutte le sequenze di `depth` mosse dalla posizione iniziale.
-    depth=4 -> 244 aperture (nessun pass entro 4 plies; non usare depth grandi)."""
+    """To have more diversity, we enumerate all the possible openings of a given depth (number of moves).
+    In this way the problem isn't stuck in a local optimum, and the population can explore more strategies."""
     out = []
 
     def rec(board, turn, seq):
@@ -53,7 +52,7 @@ def play_match(agent_black, agent_white, opening):
         turn = 3 - turn
     while passes < 2:
         move = players[turn].get_move(board)
-        if move is None:                     # nessuna mossa: pass
+        if move is None:                     # no move: pass
             passes += 1
             turn = 3 - turn
             continue
@@ -85,8 +84,8 @@ def payoff_matrix(agents, openings):
 
 
 def population_fitness(A):
-    """F_i = payoff di i contro la miscela Nash p* della popolazione corrente.
-    Sempre <= 0 (il valore del gioco e' 0); = 0 esattamente sul supporto."""
+    """F_i = payoff of i against the Nash mixture p* of the current population.
+    Always <= 0 (the value of the game is 0); = 0 exactly on the support."""
     p, v = solve_zero_sum_row(A)
     assert abs(v) < 1e-6
     p = np.clip(p, 0.0, None)
@@ -95,8 +94,8 @@ def population_fitness(A):
 
 
 def solve_zero_sum_row(A: np.ndarray):
-    """Trova la strategia mista p ottima per il giocatore Riga (payoff A)
-    e il valore del gioco v in un gioco a somma zero."""
+    """Find the optimal mixed strategy p for the Row player (payoff A)
+    and the value of the game v in a zero-sum game."""
     A = np.asarray(A, dtype=float)
     m, n = A.shape
 
@@ -119,7 +118,7 @@ def solve_zero_sum_row(A: np.ndarray):
 
     res = scipy.optimize.linprog(c, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq, bounds=bounds, method="highs")
     if not res.success:
-        raise RuntimeError(f"Ottimizzazione fallita: {res.message}")
+        raise RuntimeError(f"Optimization failed: {res.message}")
 
     p = res.x[:m]
     v = res.x[-1]
@@ -136,7 +135,16 @@ def main():
     ap.add_argument("--cxpb", type=float, default=0.85)
     ap.add_argument("--mutpb", type=float, default=0.15)
     ap.add_argument("--elite", type=int, default=2)
+    ap.add_argument("--gui", type=str, default="best_individual_Nash_GP.pkl", help="Load this pkl and play against the human.")
     args = ap.parse_args()
+
+    if args.gui:
+        with open(args.gui, "rb") as f:
+            best = pickle.load(f)
+        agent = GPAgent(toolbox.compile(expr=best))
+        gui = OthelloGui(agent, HumanPlayer())
+        gui.run()
+        return
  
     random.seed(args.seed)
     rng = np.random.default_rng(args.seed)
@@ -171,10 +179,7 @@ def main():
     print("\nmiglior individuo:", str(best))
 
     with open("best_individual_Nash_GP.pkl", "wb") as f:
-            pickle.dump(best, f)
-
-    gui = OthelloGui(player1=GPAgent(toolbox.compile(expr=best)), player2=HumanPlayer())
-    gui.run_game()
+        pickle.dump(best, f)
  
 if __name__ == "__main__":
     main()
