@@ -35,7 +35,7 @@ Othello evolver
     ├── othello_gui.py          # a gui for the othello game
     ├── othello_simulations.py  # a simulator of games
     ├── othello.py              # class of the othello game
-├── main.py
+├── simulation_ca.py         # simulate game between 2 bots
 ├── first_start.py           # first GP program
 ├── matrix_payoff.py         # using coevolution
 ├── ca_gp.py                 # on the CA

@@ -94,6 +94,11 @@ def build_state(board, pid, moves):
 
 @functools.lru_cache(maxsize=None)
 def neighbourhood(r):
+    '''
+    Return the neighbourhood structure for a given radius along the 8 directions.
+    If we have that the radius is 1, we obtain the Moore neighbouhood. It is decideded
+    to use the Moore neighbourhood because it follows the rules of the game, where a piece can be placed in any direction.
+    '''
     dirs = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
     offs = [(k * ddy, k * ddx) for ddy, ddx in dirs for k in range(1, r + 1)]
     padded = np.pad(np.ones((8, 8)), r)
@@ -317,7 +322,7 @@ def uses_neighbour_state(ind):
 
 def uses_message(ind):
     return any(
-        isinstance(n, gp.Terminal) and n.value == "a"
+        isinstance(n, gp.Terminal) and n.value == "a0"
         for n in ind[1]
     )
 
@@ -455,6 +460,7 @@ def main():
 
     if args.gui:
         best = load_individual(args.gui)
+        print(describe(best))
         OthelloGui(player1=CAAgent(compile_individual(best)),
                    player2=HumanPlayer()).run_game()
         return
