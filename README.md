@@ -22,7 +22,7 @@ The neighbourhood considered for the cellular automata is the Moore neighbourhoo
 ### Cellular Automata
 
 Like said, there are 3 different functions learnt by the agent, one for aggregating the features to send (G), one about how to update the hidden state (F) and at the end one about how to evaluate the board (R). Are imposed some restrictions, for example the F function is $h = tanh(F(features...))$, the aggregation of the informations into a single value is represented as feature $a = \sum_{o=1}^{Neighbourhood} \cdot \tanh(G(features...)\big)$ and $R=\sum_{i=0}^{63}R(features...)$.
-The hidden states are all initialized to 0
+The hidden states were all initialized to 0 at the begininning but then was opted for a version with 1 if I have that cell, -1 if the opponent, 0 otherwise.
 
 ## Repository structure
 
@@ -36,6 +36,7 @@ Othello evolver
     ├── othello_simulations.py  # a simulator of games
     ├── othello.py              # class of the othello game
 ├── simulation_ca.py         # simulate game between 2 bots
+├── ca_analyzer.py           # let you play against a bot trained with Nash and see hidden states
 ├── first_start.py           # first GP program
 ├── matrix_payoff.py         # using coevolution
 ├── ca_gp.py                 # on the CA
@@ -50,3 +51,11 @@ Othello evolver
 * `ca_Nash_gp.py`: implementation of the cellular automata containing the Nash equilibrium approach too.
 
 For each file of training there is a flag that let you play against a bot trained with that approach (ex. `python3 ca_Nash_gp.py --gui best_individual_CA_Nashp_GP.pkl`).
+
+## Some considerations
+
+The model trained with coevolution with $R=1$ and $T=3$ has been tested against himself with a different $T$ (higher and lower) to see if the bot has learnt a rule that could be improved or was limitating "its true potential". Every test was done using `simulator_ca.py`playing against a version obtained by the training and the same version with different $T$, but to decide if it should be about the first bot or the second it was made playing a game and I was varying either the loser and the winner. When I changed the "loser" one every time he lost, insted the "winner" one was able to win with $T$ from 3 up to 6.
+
+Then it has been tested if upgrading the number of updates in the training to 7 could perform better, but the answer is negative.
+
+Same reasonining with the radius, tested with a radius of 7 but the performance dropped here too.

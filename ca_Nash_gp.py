@@ -8,8 +8,14 @@ R evaluates.
 For now I'm using the Moore neighbourhood, but it can be expanded toa more queen like approach
 
 list of 3 GP trees: [G, F, R].
-"""
 
+At the beginning the cellular automata started with all 0s, then it has been decided to implement a version
+where the initial state is the difference between own and opponent pieces on the board, so that the CA can see the current state of the board.
+(and it can consider a good move independently from the turn).s
+
+I started considering all the features of a cell but it generated bloats and didn't use them.
+It is then added the flag to choose how many features to use.
+"""
 import argparse
 import functools
 import multiprocessing
@@ -41,17 +47,16 @@ from matrix_payoff import (
 # Configuration
 
 MAX_HEIGHT = 6           # altezza massima di ogni albero
-USE_MOBILITY = False     # True: aggiunge lg_own / lg_opp (mobilita' precalcolata)
+ARCH = "state_only_v3"   # versione dell'architettura, salvata nei pkl
+TIEBREAK = "first"       # "first": argmax (prima mossa a pari valore); "random": a caso tra i migliori
+FEATURE_MODE = "all"     # "all" | "corner" | "none"
 CFG = {"T": 3, "radius": 1}
 
 FULL = np.uint64(0xFFFFFFFFFFFFFFFF)
 SHIFTS = np.arange(64, dtype=np.uint64)
 ONE = np.uint64(1)
 
-X_NAMES = ["own", "opp", "emp", "corner", "xsq", "csq", "edge"]
-if USE_MOBILITY:
-    X_NAMES += ["lg_own", "lg_opp"]
-D = len(X_NAMES)
+ALL_FEATURE_NAMES = ["corner", "xsq", "csq", "edge"]
 
 
 def _static_flags():
@@ -64,7 +69,79 @@ def _static_flags():
     return np.stack([corner, xsq, csq, edge], axis=-1).reshape(8, 8, 4).astype(float)
 
 
-STATIC = _static_flags()
+FULL_STATIC = _static_flags()
+
+# Variabili dinamiche inizializzate da configure_features(...)
+X_NAMES = list(ALL_FEATURE_NAMES)
+D = len(X_NAMES)
+STATIC = FULL_STATIC
+G_ARGS = []
+F_ARGS = []
+R_ARGS = ["h0"]
+PSET_G = None
+PSET_F = None
+PSET_R = None
+PSETS = []
+ARGS_BY_TREE = []
+ROLES = ["G", "F", "R"]
+
+
+def protected_division(a, b):
+    a = np.asarray(a, dtype=float)
+    b = np.asarray(b, dtype=float)
+    valid = np.abs(b) > 1e-6
+    return np.where(valid, a / np.where(valid, b, 1.0), 1.0)
+
+
+def rand_const():
+    return random.uniform(-1.0, 1.0)
+
+
+def make_pset(name, arg_names):
+    pset = gp.PrimitiveSet(name, len(arg_names))
+    pset.renameArguments(**{f"ARG{i}": n for i, n in enumerate(arg_names)})
+    for prim, pname in (
+        (np.add, "add"), (np.subtract, "sub"), (np.multiply, "mul"),
+        (protected_division, "pdiv"), (np.maximum, "max"), (np.minimum, "min"),
+    ):
+        pset.addPrimitive(prim, 2, name=pname)
+    pset.addPrimitive(np.negative, 1, name="neg")
+    pset.addEphemeralConstant("c", rand_const)
+    return pset
+
+
+def configure_features(mode: str):
+    """Imposta le feature statiche attive ('all', 'corner', 'none') e ricostruisce i PrimitiveSet."""
+    global FEATURE_MODE, X_NAMES, D, STATIC
+    global G_ARGS, F_ARGS, R_ARGS, PSET_G, PSET_F, PSET_R, PSETS, ARGS_BY_TREE
+
+    if mode not in ("all", "corner", "none"):
+        raise ValueError(f"Modalita' feature non valida: {mode!r}")
+
+    FEATURE_MODE = mode
+    if mode == "all":
+        idxs = [0, 1, 2, 3]
+    elif mode == "corner":
+        idxs = [0]
+    else:  # "none"
+        idxs = []
+
+    X_NAMES = [ALL_FEATURE_NAMES[i] for i in idxs]
+    D = len(X_NAMES)
+    STATIC = FULL_STATIC[..., idxs].copy() if D > 0 else np.zeros((8, 8, 0), dtype=float)
+
+    G_ARGS = [f"{n}_j" for n in X_NAMES] + ["h0_j", "dy", "dx"]
+    F_ARGS = list(X_NAMES) + ["h0", "a0"]
+    R_ARGS = ["h0"]
+
+    PSET_G = make_pset("G", G_ARGS)
+    PSET_F = make_pset("F", F_ARGS)
+    PSET_R = make_pset("R", R_ARGS)
+    PSETS = [PSET_G, PSET_F, PSET_R]
+    ARGS_BY_TREE = [G_ARGS, F_ARGS, R_ARGS]
+
+
+configure_features(FEATURE_MODE)
 
 
 # Cell state
@@ -74,20 +151,16 @@ def bits(bb):
 
 
 def build_state(board, pid, moves):
+    """Per ogni mossa legale: flag statici X (M,8,8,D) e stato iniziale H0 (M,8,8)
+    = own - opp sulla scacchiera DOPO la mossa (1 mia, -1 avversaria, 0 vuota)."""
     M = len(moves)
-    X = np.zeros((M, 8, 8, D))
-    X[..., 3:7] = STATIC
+    X = np.broadcast_to(STATIC, (M, 8, 8, D)).copy()
+    H0 = np.zeros((M, 8, 8))
     for i, move in enumerate(moves):
         nb = make_move(board, int(move), pid)
         own, opp = get_player_board(nb, pid)
-        empty = FULL ^ (own | opp)
-        X[i, ..., 0] = bits(own)
-        X[i, ..., 1] = bits(opp)
-        X[i, ..., 2] = bits(empty)
-        if USE_MOBILITY:
-            X[i, ..., 7] = bits(possible_moves(own, opp, empty))
-            X[i, ..., 8] = bits(possible_moves(opp, own, empty))
-    return X
+        H0[i] = bits(own) - bits(opp)
+    return X, H0
 
 
 # Neighbourhood
@@ -118,50 +191,13 @@ def gather(A, r, offs):
     )
 
 
-# GP primitives
+# GP creator & execution
 
-def protected_division(a, b):
-    a = np.asarray(a, dtype=float)
-    b = np.asarray(b, dtype=float)
-    valid = np.abs(b) > 1e-6
-    return np.where(valid, a / np.where(valid, b, 1.0), 1.0)
+if not hasattr(creator, "CAFitnessMax"):
+    creator.create("CAFitnessMax", base.Fitness, weights=(1.0,))
+if not hasattr(creator, "CAIndividual"):
+    creator.create("CAIndividual", list, fitness=creator.CAFitnessMax)
 
-
-def rand_const():
-    return random.uniform(-1.0, 1.0)
-
-
-G_ARGS = [f"{n}_j" for n in X_NAMES] + ["h0_j", "dy", "dx"]
-F_ARGS = list(X_NAMES) + ["h0", "a0"]
-R_ARGS = ["h0"]
-
-
-def make_pset(name, arg_names):
-    pset = gp.PrimitiveSet(name, len(arg_names))
-    pset.renameArguments(**{f"ARG{i}": n for i, n in enumerate(arg_names)})
-    for prim, pname in (
-        (np.add, "add"), (np.subtract, "sub"), (np.multiply, "mul"),
-        (protected_division, "pdiv"), (np.maximum, "max"), (np.minimum, "min"),
-    ):
-        pset.addPrimitive(prim, 2, name=pname)
-    pset.addPrimitive(np.negative, 1, name="neg")
-    pset.addEphemeralConstant("c", rand_const)
-    return pset
-
-
-PSET_G = make_pset("G", G_ARGS)
-PSET_F = make_pset("F", F_ARGS)
-PSET_R = make_pset("R", R_ARGS)
-PSETS = [PSET_G, PSET_F, PSET_R]
-ARGS_BY_TREE = [G_ARGS, F_ARGS, R_ARGS]
-ROLES = ["G", "F", "R"]
-
-
-creator.create("CAFitnessMax", base.Fitness, weights=(1.0,))
-creator.create("CAIndividual", list, fitness=creator.CAFitnessMax)
-
-
-# CA execution
 
 def _ev(func, args, shape):
     with np.errstate(all="ignore"):
@@ -170,40 +206,38 @@ def _ev(func, args, shape):
     return np.nan_to_num(out, nan=0.0, posinf=1e6, neginf=-1e6)
 
 
-def ca_values(funcs, X, T, radius, ablate_neighbors=False):
+def ca_values(funcs, X, H0, T, radius, ablate_neighbors=False):
     """funcs = (G_list, F_list, R). Restituisce V di forma (M,).
 
-    ablate_neighbors=True: G receive (x_i, h_i) instead of (x_j, h_j)
-    (used only for diagnostic)."""
+    X: flag statici (M,8,8,D); H0: stato iniziale own - opp (M,8,8).
+    ablate_neighbors=True: G riceve (x_i, h_i) invece di (x_j, h_j) (solo diagnostica)."""
     Gf, Ff, Rf = funcs
     M = X.shape[0]
     offs, mask, dy, dx = neighbourhood(radius)
     O = len(offs)
 
     xc = [X[..., c] for c in range(D)]                  # (M,8,8)
-    if ablate_neighbors:
-        xj = [X[..., c, None] for c in range(D)]        # (M,8,8,1): la cella al posto dei vicini
+    if D == 0:
+        xj = []
+    elif ablate_neighbors:
+        xj = [X[..., c, None] for c in range(D)]        # (M,8,8,1)
     else:
         XN = gather(X, radius, offs)                    # (M,8,8,O,D)
         xj = [XN[..., c] for c in range(D)]             # (M,8,8,O)
 
-    H = np.zeros((M, 8, 8, 1))
+    H = H0[..., None]                                   # (M,8,8,1)
     for _ in range(T):
         if ablate_neighbors:
-            hj = [H[..., 0, None]]
+            hj = H[..., 0, None]                        # (M,8,8,1)
         else:
-            HN = gather(H, radius, offs)                # (M,8,8,O,1)
-            hj = [HN[..., 0]]
-        args_g = xj + hj + [dy, dx]
+            hj = gather(H, radius, offs)[..., 0]        # (M,8,8,O)
 
-        g = np.tanh(_ev(Gf[0], args_g, (M, 8, 8, O))) * mask
+        g = np.tanh(_ev(Gf[0], xj + [hj, dy, dx], (M, 8, 8, O))) * mask
         A = g.sum(axis=3)                               # (M,8,8)
 
-        args_f = xc + [H[..., 0]] + [A]
-        H = np.tanh(_ev(Ff[0], args_f, (M, 8, 8)))[..., None]
+        H = np.tanh(_ev(Ff[0], xc + [H[..., 0], A], (M, 8, 8)))[..., None]
 
-    args_r = [H[..., 0]]
-    r = np.clip(_ev(Rf, args_r, (M, 8, 8)), -1e3, 1e3)
+    r = np.clip(_ev(Rf, [H[..., 0]], (M, 8, 8)), -1e3, 1e3)
     return r.sum(axis=(1, 2))
 
 
@@ -228,8 +262,11 @@ class CAAgent(Agent):
         moves = get_moves_index(possible_moves(own, opp, empty))
         if len(moves) == 0:
             return None
-        X = build_state(board, self.id, moves)
-        v = ca_values(self.funcs, X, self.T, self.radius)
+        X, H0 = build_state(board, self.id, moves)
+        v = ca_values(self.funcs, X, H0, self.T, self.radius)
+        if TIEBREAK == "random":
+            best = np.flatnonzero(v >= v.max() - 1e-9)
+            return int(moves[random.choice(list(best))])
         return int(moves[np.argmax(v)])
 
     def copy(self):
@@ -315,7 +352,7 @@ def n_nodes(ind):
 def uses_neighbour_state(ind):
     return any(
         isinstance(n, gp.Terminal) and isinstance(n.value, str)
-        and n.value.endswith("_j")
+        and n.value == "h0_j"
         for n in ind[0]
     )
 
@@ -327,15 +364,23 @@ def uses_message(ind):
     )
 
 
+def uses_own_state(ind):
+    return any(
+        isinstance(n, gp.Terminal) and n.value == "h0"
+        for n in ind[1]
+    )
+
+
 def describe(ind):
-    lines = []
+    lines = [f"  [features={FEATURE_MODE} -> {X_NAMES}]"]
     for role, tree, args in zip(ROLES, ind, ARGS_BY_TREE):
         used = sorted({n.value for n in tree
                        if isinstance(n, gp.Terminal) and n.value in args})
         lines.append(f"  {role}: {tree}")
         lines.append(f"      terminali usati: {used}")
-    lines.append(f"  G legge lo stato dei vicini (x_j/h_j): "
+    lines.append(f"  G legge lo stato dei vicini (h0_j): "
                  f"{'si' if uses_neighbour_state(ind) else 'NO'}")
+    lines.append(f"  F legge il proprio stato h0: {'si' if uses_own_state(ind) else 'NO'}")
     lines.append(f"  F legge il messaggio a: {'si' if uses_message(ind) else 'NO'}")
     return "\n".join(lines)
 
@@ -395,6 +440,26 @@ def sample_positions(n, rng):
     return out[:n]
 
 
+def quick_diag(ind, positions):
+    """(frazione di posizioni con tutte le mosse pari,
+        frazione di posizioni NON pari in cui l'argmax con T e con 3T coincide)."""
+    funcs = compile_individual(ind)
+    T, radius = CFG["T"], CFG["radius"]
+    ties = nontied = agree = 0
+    for board, turn in positions:
+        moves = legal_moves(board, turn)
+        X, H0 = build_state(board, turn, moves)
+        v = ca_values(funcs, X, H0, T, radius)
+        if np.ptp(v) < 1e-9:
+            ties += 1
+            continue
+        nontied += 1
+        v3 = ca_values(funcs, X, H0, 3 * T, radius)
+        agree += int(np.argmax(v) == np.argmax(v3))
+    n = max(len(positions), 1)
+    return ties / n, (agree / nontied if nontied else float("nan"))
+
+
 def diagnose(ind, n=200, seed=0):
     rng = np.random.default_rng(seed)
     funcs = compile_individual(ind)
@@ -403,21 +468,28 @@ def diagnose(ind, n=200, seed=0):
     positions = sample_positions(n, rng)
     for board, turn in positions:
         moves = legal_moves(board, turn)
-        X = build_state(board, turn, moves)
-        v = ca_values(funcs, X, T, radius)
-        v0 = ca_values(funcs, X, T, radius, ablate_neighbors=True)
+        X, H0 = build_state(board, turn, moves)
+        v = ca_values(funcs, X, H0, T, radius)
+        v0 = ca_values(funcs, X, H0, T, radius, ablate_neighbors=True)
         ties += int(np.ptp(v) < 1e-9)
         changed += int(np.argmax(v) != np.argmax(v0))
+    tie_rate, agree = quick_diag(ind, positions)
     print(f"\nDiagnostica su {len(positions)} posizioni (>=2 mosse legali):")
     print(f"  tutte le mosse a pari valore (si sceglie la prima): {ties / len(positions):.1%}")
     print(f"  mossa scelta cambia togliendo l'info sui vicini:    {changed / len(positions):.1%}")
+    print(f"  argmax(T) == argmax(3T) sulle posizioni non pari:   {agree:.1%}"
+          "   (~100% => la dinamica nel tempo e' decorativa)")
 
 
 # Save/load
 
 def save_individual(ind, path):
-    meta = {"use_mobility": USE_MOBILITY, "T": CFG["T"],
-            "radius": CFG["radius"]}
+    meta = {
+        "arch": ARCH,
+        "features": FEATURE_MODE,
+        "T": CFG["T"],
+        "radius": CFG["radius"],
+    }
     with open(path, "wb") as f:
         pickle.dump({"individual": ind, "meta": meta}, f)
 
@@ -426,11 +498,13 @@ def load_individual(path):
     with open(path, "rb") as f:
         obj = pickle.load(f)
     meta = obj["meta"]
-    if meta["use_mobility"] != USE_MOBILITY:
+    if meta.get("arch") != ARCH:
         raise SystemExit(
-            f"Il pickle e' stato salvato con USE_MOBILITY={meta['use_mobility']}: "
-            "imposta la stessa configurazione in cima al file."
+            f"Il pickle ha arch={meta.get('arch')!r}, questo file usa {ARCH!r}: "
+            "i vecchi individui non sono compatibili (diversi terminali di G e F)."
         )
+    saved_features = meta.get("features", "all")
+    configure_features(saved_features)
     CFG["T"], CFG["radius"] = meta["T"], meta["radius"]
     return obj["individual"]
 
@@ -453,10 +527,19 @@ def main():
     parser.add_argument("--T", type=int, default=3, help="Passi del CA.")
     parser.add_argument("--radius", type=int, default=1,
                         help="Distanza massima lungo ciascuna delle 8 direzioni.")
-    parser.add_argument("--out", type=str, default="best_individual_CA_bottleneck.pkl")
+    parser.add_argument("--features", choices=["all", "corner", "none"], default="all",
+                        help="Flag statici da includere per cella: all, corner oppure none.")
+    parser.add_argument("--tiebreak", choices=["first", "random"], default="first",
+                        help="Spareggio tra mosse a pari valore.")
+    parser.add_argument("--diag_n", type=int, default=30,
+                        help="Posizioni per la diagnostica a ogni generazione (0 = off).")
+    parser.add_argument("--out", type=str, default="best_individual_CA_state_v2.pkl")
     parser.add_argument("--gui", type=str, default=None,
                         help="Carica questo pkl e gioca contro l'umano.")
     args = parser.parse_args()
+
+    global TIEBREAK
+    TIEBREAK = args.tiebreak
 
     if args.gui:
         best = load_individual(args.gui)
@@ -465,6 +548,7 @@ def main():
                    player2=HumanPlayer()).run_game()
         return
 
+    configure_features(args.features)
     CFG["T"], CFG["radius"] = args.T, args.radius
 
     random.seed(args.seed)
@@ -474,6 +558,8 @@ def main():
 
     population = toolbox.population(n=args.pop)
     best = None
+    diag_pos = (sample_positions(args.diag_n, np.random.default_rng(12345))
+                if args.diag_n > 0 else [])
 
     for generation in range(args.ngen + 1):
         t0 = time.time()
@@ -492,8 +578,12 @@ def main():
         support = int((p > 1e-6).sum())
         ho = win_rate(best, heldout_seeds)
         se = np.sqrt(max(ho * (1 - ho), 1e-9) / (2 * len(heldout_seeds)))
+        diag = ""
+        if diag_pos:
+            tr, ag = quick_diag(best, diag_pos)
+            diag = f"  pari {tr:.0%}  T=3T {ag:.0%}"
         print(f"gen {generation:3d}  supporto Nash {support}  "
-              f"nodi best {n_nodes(best):3d}  vs random {ho:.3f} +/- {se:.3f}  "
+              f"nodi best {n_nodes(best):3d}  vs random {ho:.3f} +/- {se:.3f}{diag}  "
               f"({time.time() - t0:.0f}s)", flush=True)
 
         if generation == args.ngen:

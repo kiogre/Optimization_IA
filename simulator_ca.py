@@ -1,13 +1,14 @@
 """
-Simulate a game between two CA agents, or between a CA agent and a human player.
-Mostly used to test if the increase about the number of times of update of the CA (T) helps for the performance or not.
+Visualizza una partita tra due bot (CA GP con architettura state_only_v3 o RandomAgent),
+sia tramite OthelloGui sia con log dettagliato mossa per mossa in console.
 """
 
 import argparse
 import pickle
+import random
+import sys
 import time
 import numpy as np
-import sys
 
 from othello_rules.agents import Agent, RandomAgent
 from othello_rules.bitboard_utils import (
@@ -19,19 +20,11 @@ from othello_rules.bitboard_utils import (
 from othello_rules.othello_gui import OthelloGui
 
 from matrix_payoff import INIT
-from ca_Nash_gp import (
-    FULL,
-    SHIFTS,
-    ONE,
-    STATIC,
-    compile_individual,
-    ca_values,
-    rand_const
-)
+import ca_Nash_gp as ca_mod
 
 
 def popcount(bb: np.uint64) -> int:
-    return int(((np.uint64(bb) >> SHIFTS) & ONE).sum())
+    return int(((np.uint64(bb) >> ca_mod.SHIFTS) & ca_mod.ONE).sum())
 
 
 def idx_to_alg(move: int) -> str:
@@ -40,50 +33,41 @@ def idx_to_alg(move: int) -> str:
     return f"{chr(ord('A') + c)}{r + 1}"
 
 
-def build_state_with_mobility(board, pid, moves, use_mobility: bool):
-    """Versione autonoma di build_state che rispetta il flag del singolo pkl."""
-    M = len(moves)
-    D = 9 if use_mobility else 7
-    X = np.zeros((M, 8, 8, D), dtype=np.float64)
-    X[..., 3:7] = STATIC
-    for i, move in enumerate(moves):
-        nb = make_move(board, int(move), pid)
-        own, opp = get_player_board(nb, pid)
-        empty = FULL ^ (own | opp)
-        X[i, ..., 0] = ((np.uint64(own) >> SHIFTS) & ONE).astype(np.float64).reshape(8, 8)
-        X[i, ..., 1] = ((np.uint64(opp) >> SHIFTS) & ONE).astype(np.float64).reshape(8, 8)
-        X[i, ..., 2] = ((np.uint64(empty) >> SHIFTS) & ONE).astype(np.float64).reshape(8, 8)
-        if use_mobility:
-            X[i, ..., 7] = ((np.uint64(possible_moves(own, opp, empty)) >> SHIFTS) & ONE).astype(np.float64).reshape(8, 8)
-            X[i, ..., 8] = ((np.uint64(possible_moves(opp, own, empty)) >> SHIFTS) & ONE).astype(np.float64).reshape(8, 8)
-    return X
-
-
 class StandaloneCAAgent(Agent):
-    """Agente CA che porta con sé i propri iperparametri (T, radius, use_mobility).
-    Permette di far scontrare due bot salvati con configurazioni diverse!"""
+    """Agente CA che porta con sé la propria configurazione (features, T, radius)."""
 
-    def __init__(self, funcs, meta, name="CA_Bot", delay=0.0, verbose=False):
+    def __init__(self, ind, meta, name="CA_Bot", delay=0.0, verbose=False):
         super().__init__()
-        self.funcs = funcs
+        self.ind = ind
+        self.meta = dict(meta)
+        self.feature_mode = meta.get("features", "all")
         self.T = meta["T"]
         self.radius = meta["radius"]
-        self.use_mobility = meta["use_mobility"]
         self.name = name
         self.delay = delay
         self.verbose = verbose
 
+    def _activate_and_eval(self, board, pid, moves):
+        """Ripristina la configurazione di questo agente prima di costruire lo stato e compilare/eseguire."""
+        ca_mod.configure_features(self.feature_mode)
+        funcs = ca_mod.compile_individual(self.ind)
+        X, H0 = ca_mod.build_state(board, pid, moves)
+        return ca_mod.ca_values(funcs, X, H0, self.T, self.radius)
+
     def get_move(self, board, events=None):
         own, opp = get_player_board(board, self.id)
-        empty = FULL ^ (own | opp)
+        empty = ca_mod.FULL ^ (own | opp)
         moves = get_moves_index(possible_moves(own, opp, empty))
         if len(moves) == 0:
             return None
 
-        X = build_state_with_mobility(board, self.id, moves, self.use_mobility)
-        v = ca_values(self.funcs, X, self.T, self.radius)
-        best_idx = int(np.argmax(v))
-        chosen = int(moves[best_idx])
+        v = self._activate_and_eval(board, self.id, moves)
+
+        if ca_mod.TIEBREAK == "random":
+            best = np.flatnonzero(v >= v.max() - 1e-9)
+            chosen = int(moves[random.choice(list(best))])
+        else:
+            chosen = int(moves[int(np.argmax(v))])
 
         if self.verbose:
             ranked = sorted(
@@ -92,8 +76,10 @@ class StandaloneCAAgent(Agent):
                 reverse=True,
             )
             top_str = ", ".join(f"{m}:{val:+.3f}" for m, val in ranked[:4])
-            print(f"  [{self.name} | P{self.id}] sceglie {idx_to_alg(chosen)}  "
-                  f"(top mosse: {top_str})")
+            print(
+                f"  [{self.name} | P{self.id}] sceglie {idx_to_alg(chosen)}  "
+                f"(top mosse: {top_str})"
+            )
 
         if self.delay > 0:
             time.sleep(self.delay)
@@ -101,8 +87,8 @@ class StandaloneCAAgent(Agent):
 
     def copy(self):
         return StandaloneCAAgent(
-            self.funcs,
-            {"T": self.T, "radius": self.radius, "use_mobility": self.use_mobility},
+            self.ind,
+            self.meta,
             name=self.name,
             delay=self.delay,
             verbose=self.verbose,
@@ -116,22 +102,31 @@ def load_bot(spec: str, delay: float = 0.0, verbose: bool = False) -> Agent:
 
     with open(spec, "rb") as f:
         obj = pickle.load(f)
-    meta = obj["meta"]
+
+    meta = obj.get("meta", {})
+    if meta.get("arch") != ca_mod.ARCH:
+        raise SystemExit(
+            f"Il pickle {spec!r} ha arch={meta.get('arch')!r}, atteso {ca_mod.ARCH!r}."
+        )
+
     ind = obj["individual"]
-    funcs = compile_individual(ind)
-    label = f"{spec} (T={meta['T']}, r={meta['radius']})"
-    return StandaloneCAAgent(funcs, meta, name=label, delay=delay, verbose=verbose)
+    feat_mode = meta.get("features", "all")
+    label = f"{spec} [feat={feat_mode}, T={meta['T']}, r={meta['radius']}]"
+    return StandaloneCAAgent(ind, meta, name=label, delay=delay, verbose=verbose)
 
 
 def main():
-    setattr(sys.modules["__main__"], "rand_const", rand_const)
-    parser = argparse.ArgumentParser(description="Simula una partita tra 2 bot Othello.")
+    setattr(sys.modules["__main__"], "rand_const", ca_mod.rand_const)
+
+    parser = argparse.ArgumentParser(description="Visualizza una partita tra 2 bot Othello.")
     parser.add_argument("--p1", type=str, required=True, help="Path .pkl per P1 oppure 'random'")
-    parser.add_argument("--T1", type=int, default=-1, help="Numero di aggiornamenti della CA per P1")
     parser.add_argument("--p2", type=str, required=True, help="Path .pkl per P2 oppure 'random'")
-    parser.add_argument("--T2", type=int, default=-1, help="Numero di aggiornamenti della CA per P2")
+    parser.add_argument("--T1", type=int, default=-1, help="Numero di passi di CA per P1")
+    parser.add_argument("--T2", type=int, default=-1, help="Numero di passi di CA per P2")
+    parser.add_argument("--mode", choices=["gui", "console"], default="console",
+                        help="Usa OthelloGui oppure stampa la scacchiera in console")
     parser.add_argument("--delay", type=float, default=0.0,
-                        help="Pausa in secondi tra una mossa e l'altra per seguire la partita")
+                        help="Pausa in secondi tra una mossa e l'altra")
     parser.add_argument("--verbose", action="store_true",
                         help="Stampa le valutazioni v(m) assegnate dal CA alle mosse candidate")
     args = parser.parse_args()
@@ -144,10 +139,7 @@ def main():
     if args.T2 > 0:
         bot2.T = args.T2
 
-    print(bot1.T)
-
     OthelloGui(player1=bot1, player2=bot2).run_game()
-
 
 if __name__ == "__main__":
     main()
